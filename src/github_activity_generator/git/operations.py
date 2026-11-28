@@ -97,12 +97,25 @@ def push_to_remote(
     branch: str = "main",
     confirmed: bool = False,
     dry_run: bool = False,
+    token: str | None = None,
 ) -> str:
-    """Push commits to remote only after explicit user confirmation (never force-push)."""
+    """Push commits to remote only after explicit user confirmation (supports private repos with token)."""
     if not confirmed:
         raise GitOperationError(
             "Push cancelled: explicit user confirmation is required before pushing."
         )
     if dry_run:
         return f"[DRY RUN] Would push branch '{branch}' to remote '{remote}'."
+
+    # If token is provided and remote is HTTPS without embedded credentials, configure authenticated URL
+    if token:
+        try:
+            current_remote = run_git(["remote", "get-url", remote], cwd=repo_path)
+            if (current_remote.startswith("https://") or current_remote.startswith("http://")) and "@" not in current_remote:
+                from github_activity_generator.git.repository import build_authenticated_url, set_remote_url
+                auth_url = build_authenticated_url(current_remote, token)
+                set_remote_url(repo_path, remote, auth_url)
+        except Exception:
+            pass
+
     return run_git(["push", "-u", remote, branch], cwd=repo_path)

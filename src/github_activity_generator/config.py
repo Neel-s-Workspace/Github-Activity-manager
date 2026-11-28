@@ -94,6 +94,7 @@ class AppSettings:
     exclude_weekends_default: bool = False
     selected_repo_full_name: str | None = None
     selected_repo_local_path: str | None = None
+    include_private_contributions: bool = True
     oauth_client_id: str | None = None
     log_level: str = "INFO"
     default_export_format: str = "json"

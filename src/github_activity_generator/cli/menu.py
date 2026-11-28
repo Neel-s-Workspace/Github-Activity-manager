@@ -40,7 +40,12 @@ from github_activity_generator.git.operations import (
     prepare_activity_entry,
     push_to_remote,
 )
-from github_activity_generator.git.repository import clone_repository, initialize_local_repository
+from github_activity_generator.git.repository import (
+    build_authenticated_url,
+    clone_repository,
+    initialize_local_repository,
+    set_remote_url,
+)
 from github_activity_generator.git.safety import inspect_repo_safety
 from github_activity_generator.github.contributions import (
     ContributionHistory,
@@ -220,8 +225,13 @@ class ActivityGeneratorCLI:
             end_d = parse_iso_date(ask_text(self.console, "End date (YYYY-MM-DD)"))
 
         retriever = ContributionRetriever(client, self.database)
+        include_private = ask_confirm(
+            self.console, "Include contributions from private repositories?", default=True
+        )
         with status_spinner(self.console, f"Retrieving contributions for {start_d}..{end_d}..."):
-            self.history = retriever.fetch_contributions(username, start_d, end_d)
+            self.history = retriever.fetch_contributions(
+                username, start_d, end_d, use_viewer=include_private
+            )
 
         self.settings.generation.start_date = start_d.isoformat()
         self.settings.generation.end_date = end_d.isoformat()
@@ -233,9 +243,14 @@ class ActivityGeneratorCLI:
             self.history.end_date,
             excluded_dates=set(self.settings.generation.excluded_dates),
         )
+        private_msg = (
+            f" (Private/Restricted: {self.history.restricted_contributions})"
+            if self.history.restricted_contributions
+            else ""
+        )
         self.console.print(
             f"[green]Retrieved {len(self.records)} days "
-            f"(Existing total: {self.history.total_contributions}).[/green]\n"
+            f"(Existing total: {self.history.total_contributions}{private_msg}).[/green]\n"
             "[dim]Note: A count of 0 means no qualifying contribution was returned by GitHub's API.[/dim]"
         )
 
@@ -333,39 +348,56 @@ class ActivityGeneratorCLI:
         mode = ask_choice(
             self.console,
             "Repository mode",
-            ["create_new", "select_existing", "genuine_activity_commit"],
+            ["create_new", "select_existing", "enter_custom_repo", "genuine_activity_commit"],
             default="select_existing",
         )
+        token = self.session.get_token()
+
         if mode == "create_new":
             client = self.session.get_authenticated_client()
             api = RepositoryAPI(client)
             name = ask_text(self.console, "New repository name")
             desc = ask_text(self.console, "Description", default="")
-            private = ask_confirm(self.console, "Private repository?", default=False)
-            with status_spinner(self.console, f"Creating repository '{name}' on GitHub..."):
+            private = ask_confirm(self.console, "Create as Private repository?", default=True)
+            with status_spinner(self.console, f"Creating {'private' if private else 'public'} repository '{name}' on GitHub..."):
                 repo = api.create_repository(name, description=desc, private=private)
             local_dir = Path(
                 ask_text(self.console, "Local directory path", default=str(Path.cwd() / repo.name))
             )
-            initialize_local_repository(local_dir, remote_url=repo.clone_url)
+            initialize_local_repository(
+                local_dir,
+                remote_url=repo.clone_url,
+                branch=repo.default_branch,
+                token=token if private else None,
+            )
             self.settings.selected_repo_full_name = repo.full_name
             self.settings.selected_repo_local_path = str(local_dir)
             self.config_store.save(self.settings)
-            self.console.print(f"[green]Created and initialized {repo.full_name} at {local_dir}.[/green]")
+            vis_str = "[magenta]Private[/magenta]" if repo.private else "[blue]Public[/blue]"
+            self.console.print(f"[green]Created and initialized {repo.full_name} ({vis_str}) at {local_dir}.[/green]")
 
         elif mode == "select_existing":
             client = self.session.get_authenticated_client()
             api = RepositoryAPI(client)
-            with status_spinner(self.console, "Fetching your GitHub repositories..."):
-                repos = api.list_repositories(per_page=30)
-            table = Table(title="Your Repositories")
+            vis_filter = ask_choice(
+                self.console,
+                "Filter repositories by visibility",
+                ["all", "private", "public"],
+                default="all",
+            )
+            with status_spinner(self.console, f"Fetching your {vis_filter} GitHub repositories..."):
+                repos = api.list_repositories(per_page=50, visibility=vis_filter)
+            table = Table(title=f"Your Repositories ({vis_filter.capitalize()})")
             table.add_column("#", style="cyan")
             table.add_column("Repository", style="white")
             table.add_column("Visibility", style="yellow")
+            table.add_column("Branch", style="green")
             for idx, r in enumerate(repos, start=1):
-                table.add_row(str(idx), r.full_name, "Private" if r.private else "Public")
+                vis_label = "[magenta]Private[/magenta]" if r.private else "[blue]Public[/blue]"
+                table.add_row(str(idx), r.full_name, vis_label, r.default_branch)
             self.console.print(table)
             if not repos:
+                self.console.print(f"[yellow]No {vis_filter} repositories found.[/yellow]")
                 return
             sel = ask_int(self.console, "Select repository number", min_value=1, max_value=len(repos))
             chosen = repos[sel - 1]
@@ -373,12 +405,55 @@ class ActivityGeneratorCLI:
                 ask_text(self.console, "Local path to clone or use", default=str(Path.cwd() / chosen.name))
             )
             if not (local_dir / ".git").exists():
-                if ask_confirm(self.console, f"Clone {chosen.full_name} into {local_dir}?", default=True):
-                    clone_repository(chosen.clone_url, local_dir)
+                vis_label = "Private" if chosen.private else "Public"
+                if ask_confirm(self.console, f"Clone {chosen.full_name} ({vis_label}) into {local_dir}?", default=True):
+                    clone_repository(chosen.clone_url, local_dir, token=token if chosen.private else None)
+            else:
+                if chosen.private and token:
+                    initialize_local_repository(
+                        local_dir,
+                        remote_url=chosen.clone_url,
+                        branch=chosen.default_branch,
+                        token=token,
+                    )
             self.settings.selected_repo_full_name = chosen.full_name
             self.settings.selected_repo_local_path = str(local_dir)
             self.config_store.save(self.settings)
-            self.console.print(f"[green]Selected repository: {chosen.full_name}[/green]")
+            vis_str = "[magenta]Private[/magenta]" if chosen.private else "[blue]Public[/blue]"
+            self.console.print(f"[green]Selected repository: {chosen.full_name} ({vis_str})[/green]")
+
+        elif mode == "enter_custom_repo":
+            client = self.session.get_authenticated_client()
+            api = RepositoryAPI(client)
+            repo_input = ask_text(self.console, "Enter repository name (e.g. owner/repo) or clone URL")
+            chosen_repo = None
+            is_private = False
+            clone_url = repo_input.strip()
+
+            if "/" in repo_input and not repo_input.startswith("http"):
+                try:
+                    with status_spinner(self.console, f"Fetching details for '{repo_input}'..."):
+                        chosen_repo = api.get_repository(repo_input)
+                        is_private = chosen_repo.private
+                        clone_url = chosen_repo.clone_url
+                except Exception:
+                    is_private = ask_confirm(self.console, "Is this a private repository?", default=True)
+
+            repo_name = chosen_repo.name if chosen_repo else clone_url.rstrip("/").split("/")[-1].replace(".git", "")
+            local_dir = Path(
+                ask_text(self.console, "Local path to clone or use", default=str(Path.cwd() / repo_name))
+            )
+            if not (local_dir / ".git").exists():
+                if ask_confirm(self.console, f"Clone into {local_dir}?", default=True):
+                    clone_repository(clone_url, local_dir, token=token if is_private else None)
+            else:
+                if is_private and token:
+                    initialize_local_repository(local_dir, remote_url=clone_url, token=token)
+
+            self.settings.selected_repo_full_name = chosen_repo.full_name if chosen_repo else repo_input.strip()
+            self.settings.selected_repo_local_path = str(local_dir)
+            self.config_store.save(self.settings)
+            self.console.print(f"[green]Selected repository: {self.settings.selected_repo_full_name}[/green]")
 
         elif mode == "genuine_activity_commit":
             if not self.settings.selected_repo_local_path:
@@ -402,7 +477,7 @@ class ActivityGeneratorCLI:
                 out = commit_activity_change(repo_path, msg, dry_run=dry_run)
                 self.console.print(f"[green]{out or 'Committed.'}[/green]")
                 if ask_confirm(self.console, "Push to remote 'origin'?", default=False):
-                    push_out = push_to_remote(repo_path, confirmed=True, dry_run=dry_run)
+                    push_out = push_to_remote(repo_path, confirmed=True, dry_run=dry_run, token=token)
                     self.console.print(f"[green]{push_out or 'Pushed.'}[/green]")
 
     def _handle_export_reports(self) -> None:

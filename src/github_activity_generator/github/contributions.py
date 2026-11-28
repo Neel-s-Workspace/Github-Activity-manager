@@ -8,6 +8,8 @@ from github_activity_generator.github.client import GitHubClient
 from github_activity_generator.github.graphql import (
     CONTRIBUTION_CALENDAR_QUERY,
     CONTRIBUTION_YEARS_QUERY,
+    VIEWER_CONTRIBUTION_CALENDAR_QUERY,
+    VIEWER_CONTRIBUTION_YEARS_QUERY,
 )
 from github_activity_generator.storage.database import ActivityDatabase
 
@@ -66,8 +68,21 @@ class ContributionRetriever:
         self.client = client
         self.database = database
 
-    def get_available_years(self, username: str) -> list[int]:
-        """Return years in which the user has recorded GitHub contributions."""
+    def get_available_years(self, username: str, *, use_viewer: bool = False) -> list[int]:
+        """Return years in which the user has recorded GitHub contributions (public and private)."""
+        if use_viewer:
+            try:
+                viewer_data = self.client.graphql(VIEWER_CONTRIBUTION_YEARS_QUERY, {})
+                y_list = (
+                    viewer_data.get("viewer", {})
+                    .get("contributionsCollection", {})
+                    .get("contributionYears", [])
+                )
+                if y_list:
+                    return sorted((int(y) for y in y_list), reverse=True)
+            except Exception:
+                pass
+
         data = self.client.graphql(CONTRIBUTION_YEARS_QUERY, {"login": username})
         user = data.get("user")
         if not isinstance(user, dict):
@@ -82,8 +97,9 @@ class ContributionRetriever:
         end_date: date,
         *,
         use_cache: bool = False,
+        use_viewer: bool = False,
     ) -> ContributionHistory:
-        """Retrieve contribution counts for [start_date, end_date], querying year-by-year."""
+        """Retrieve contribution counts for [start_date, end_date], querying year-by-year with private repo support."""
         all_dates = iter_date_range(start_date, end_date)
         start_iso = start_date.isoformat()
         end_iso = end_date.isoformat()
@@ -99,15 +115,30 @@ class ContributionRetriever:
         for chunk_start, chunk_end in split_range_by_year(start_date, end_date):
             from_dt = f"{chunk_start.isoformat()}T00:00:00Z"
             to_dt = f"{chunk_end.isoformat()}T23:59:59Z"
-            data = self.client.graphql(
-                CONTRIBUTION_CALENDAR_QUERY,
-                {"login": username, "from": from_dt, "to": to_dt},
-            )
-            user = data.get("user")
-            if not isinstance(user, dict):
-                raise GitHubAPIError(f"GitHub user '{username}' was not found.")
 
-            collection = user.get("contributionsCollection", {})
+            collection = None
+            if use_viewer:
+                try:
+                    viewer_res = self.client.graphql(
+                        VIEWER_CONTRIBUTION_CALENDAR_QUERY,
+                        {"from": from_dt, "to": to_dt},
+                    )
+                    viewer_obj = viewer_res.get("viewer")
+                    if isinstance(viewer_obj, dict):
+                        collection = viewer_obj.get("contributionsCollection")
+                except Exception:
+                    collection = None
+
+            if collection is None:
+                data = self.client.graphql(
+                    CONTRIBUTION_CALENDAR_QUERY,
+                    {"login": username, "from": from_dt, "to": to_dt},
+                )
+                user = data.get("user")
+                if not isinstance(user, dict):
+                    raise GitHubAPIError(f"GitHub user '{username}' was not found.")
+                collection = user.get("contributionsCollection", {})
+
             restricted_total += int(collection.get("restrictedContributionsCount", 0))
             weeks = collection.get("contributionCalendar", {}).get("weeks", [])
             for week in weeks:

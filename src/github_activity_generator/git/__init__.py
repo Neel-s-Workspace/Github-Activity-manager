@@ -5,7 +5,12 @@ from github_activity_generator.git.operations import (
     prepare_activity_entry,
     push_to_remote,
 )
-from github_activity_generator.git.repository import clone_repository, initialize_local_repository
+from github_activity_generator.git.repository import (
+    build_authenticated_url,
+    clone_repository,
+    initialize_local_repository,
+    set_remote_url,
+)
 from github_activity_generator.git.safety import (
     RepoSafetyStatus,
     ensure_git_installed,
@@ -16,6 +21,7 @@ from github_activity_generator.git.safety import (
 
 __all__ = [
     "RepoSafetyStatus",
+    "build_authenticated_url",
     "clone_repository",
     "commit_activity_change",
     "ensure_git_installed",
@@ -24,5 +30,6 @@ __all__ = [
     "prepare_activity_entry",
     "push_to_remote",
     "run_git",
+    "set_remote_url",
     "validate_safe_to_operate",
 ]

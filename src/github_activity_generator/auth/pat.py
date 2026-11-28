@@ -7,7 +7,7 @@ from github_activity_generator.github.profile import UserProfile, fetch_user_pro
 
 RECOMMENDED_PAT_SCOPES = [
     "read:user (view your GitHub profile and contribution calendar)",
-    "repo (optional: only needed if creating or pushing to repositories)",
+    "repo (required for private repositories: access, create, clone, commit, and push)",
 ]
 
 

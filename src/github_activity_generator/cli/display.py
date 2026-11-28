@@ -70,6 +70,8 @@ def render_profile(console: Console, profile: UserProfile) -> None:
     table.add_row("Username", profile.login)
     table.add_row("Name", profile.name or "-")
     table.add_row("Public Repos", str(profile.public_repos))
+    if profile.total_private_repos > 0 or profile.owned_private_repos > 0 or "repo" in profile.scopes:
+        table.add_row("Private Repos", str(profile.total_private_repos or profile.owned_private_repos))
     table.add_row("Followers / Following", f"{profile.followers} / {profile.following}")
     table.add_row("Scopes", ", ".join(profile.scopes) if profile.scopes else "(fine-grained / default)")
     table.add_row("Profile URL", profile.html_url)
